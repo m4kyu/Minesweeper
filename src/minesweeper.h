@@ -2,13 +2,11 @@
 #define _MINESWEEPER_H_
 
 #include <stdio.h>
-#include <raylib.h>
 #include <string.h>
+#include <time.h>
 #include "field.h"
 
 
-#define CELL_SIZE 30
-#define HEADER_SIZE 5
 
 #define MAX_NEIBERS 8 
 #define FACES_COUNT 5
@@ -25,38 +23,31 @@ typedef enum {
 
 
 
-
-void startMinesweeper(int width, int height, int mines);
-
-static void newGame(int width, int height, int mines);
+typedef struct {
+  Field field;
 
 
-static void drawHeader(const Field *FIELD);
-static void drawBorders(const Field *FIELD);
-static void drawField(const Field *FIELD);
+  int face;
+  int mines;
+  int game_over;
+  unsigned int time;
+  unsigned int last_change;
+} Minesweeper;
 
-static void drawHorBorder(const Texture2D *left, const Texture2D *mid, const Texture2D *right, const Field *field, Vector2 *pos);
-static void drawVerBorder(const Texture2D *mid, int height, Vector2 *pos);
 
-static void drawNums(const Field *FIELD, Vector2 pos, unsigned int num);
+
+Minesweeper newGame(int width, int height, int mines);
+
+
+int msProcessCell(Minesweeper *game, int x, int y);
+void msSetFlag(Minesweeper *game, int x, int y); 
 
 
 static void countMines(const Field *FIELD, int x, int y);
-
 static void show(Field *field);
-static void update(Field *field);
-static void updateFace();
-static int facePressed(const Field *field);
-static void restart(Field *field);
+void updateFace(Minesweeper *game);
+void restart(Minesweeper *game);
 
-static void setFlag(Field *field, int x, int y);
-static int getCell(const Field *FIELD, int *x, int *y);
-
-
-static void loadResources();
-
-static Sound loadSound(const char *PATH);
-static Texture loadTexture(const char *PATH, int width, int height);
-static void unloadResources();
+static void setFlag(Minesweeper *game, int x, int y);
 
 #endif

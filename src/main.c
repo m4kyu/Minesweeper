@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "minesweeper.h"
+#include "gui.h"
 
 
 int main(int argc, char *argv[]) {
@@ -10,7 +10,7 @@ int main(int argc, char *argv[]) {
   
 
   if (argc == 1) {
-    startMinesweeper(24, 24, 60);
+    startMinesweeperGUI(24, 24, 60);
     return 0;
   }
 
@@ -33,7 +33,7 @@ int main(int argc, char *argv[]) {
     return 4;
   }
 
-  startMinesweeper(width, height, mines);
+  startMinesweeperGUI(width, height, mines);
 
   return 0;
 }
