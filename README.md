@@ -21,7 +21,8 @@
 
 ## TODO
 - [ ] Add an UI
-- [ ] Create console version (ncurses)
+- [ ] Create a console version (ncurses)
+- [ ] Add the ability to import/export games
 - [ ] Refactor code
 
 ## Installation
