@@ -1,4 +1,5 @@
 #include "gui.h"
+#include "minesweeper.h"
 
 
 
@@ -10,6 +11,8 @@ static Texture2D cells_neibers[MAX_NEIBERS];
 static Texture2D nums[10];
 static Texture2D faces[FACES_COUNT];
 
+static int won = 0; 
+
 
 
 void startMinesweeperGUI(int width, int height, int mines) {
@@ -18,8 +21,10 @@ void startMinesweeperGUI(int width, int height, int mines) {
 
   InitAudioDevice();
   loadResources();
-  Minesweeper game = newGame(width, height, mines);
+  Minesweeper game = msNewGame(width, height, mines);
   run(game);
+
+  msClear(&game);
 
   unloadResources();
   CloseAudioDevice();
@@ -30,65 +35,60 @@ void startMinesweeperGUI(int width, int height, int mines) {
 static void run(Minesweeper game) {
   float start = GetTime();
   float passed;
+  
+  won = 0;
   while (!WindowShouldClose()) {  
-    updateFace(&game);
-    update(&game);
-
-
-    if (!game.game_over) { 
-      if (!game.field.mines) {
-        game.game_over = 1;
-        game.face = Win;
-        PlaySound(win_sound);
-      }
-
-      passed = GetTime();
-      if (passed - start >= 1) {
-        game.time++;
-        start = passed;
-      }
+    input(&game);
+    msUpdate(&game);
+    if (game.state == MS_Win && !won) {
+      PlaySound(win_sound);
+      won = 1;
     }
-    
-   
+
+
     BeginDrawing();
     ClearBackground(GRAY);
-    drawBorders(&game.field);
-    drawField(&game.field);
-    drawHeader(game);
+    draw(&game);
     EndDrawing();
   }
 }
 
 
-static void update(Minesweeper *game) {
+static void input(Minesweeper *game) {
   int x, y;
   if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    if (!game->game_over && getCell(&game->field, &x, &y)) {
+    if (!game->state && getCell(game, &x, &y)) {
       PlaySound(tick_sound);
       if (msProcessCell(game, x, y))
         PlaySound(lose_sound);
     }
-    else if (facePressed(&game->field)) {
-      game->face = Down;
-      game->last_change = time(NULL);
+    else if (facePressed(game)) {
+      won = 0;
       PlaySound(tick_sound);
-      restart(game);
+      msRestart(game);
     }
   }
-  else if (!game->game_over && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && getCell(&game->field, &x, &y)) {
+  else if (!game->state && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && getCell(game, &x, &y)) {
     PlaySound(tick_sound);
     msSetFlag(game, x, y);
   }
 }
 
-static void drawField(const Field *FIELD) {
+static void draw(const Minesweeper *game) {
+  drawBorders(game);
+  drawField(game);
+  drawHeader(game);
+}
+
+
+static void drawField(const Minesweeper *game) {
   Texture *texture;
   Vector2 pos = {CELL_SIZE, CELL_SIZE * HEADER_SIZE};
 
   int index = 0;
-  for (int i = 0; i < FIELD->height; i++, pos.x = CELL_SIZE, pos.y += CELL_SIZE) {
-    for (int j = 0; j < FIELD->width; j++, index++, pos.x += CELL_SIZE) {
-      switch (FIELD->field[index]) {
+  for (int i = 0; i < game->height; i++, pos.x = CELL_SIZE, pos.y += CELL_SIZE) {
+    for (int j = 0; j < game->width; j++, index++, pos.x += CELL_SIZE) {
+      switch (game->field[index]) {
         case Empty:
         case Mine:
           texture = &cell_up;
@@ -110,8 +110,8 @@ static void drawField(const Field *FIELD) {
           texture = &mine_cell;
           break;
         default:
-          if (FIELD->field[index] >= 1 && FIELD->field[index] <= MAX_NEIBERS) {
-            texture = &cells_neibers[FIELD->field[index]-1];
+          if (game->field[index] >= 1 && game->field[index] <= MAX_NEIBERS) {
+            texture = &cells_neibers[game->field[index]-1];
           }
           else {
             texture = &cell_down;
@@ -125,24 +125,24 @@ static void drawField(const Field *FIELD) {
 }
 
 
-static void drawHeader(Minesweeper game) {
+static void drawHeader(const Minesweeper *game) {
   Vector2 pos = {
-    .x = (game.field.width >> 1) * CELL_SIZE,
+    .x = (game->width >> 1) * CELL_SIZE,
     .y = CELL_SIZE + (CELL_SIZE >> 1)
   };
 
-  DrawTextureV(faces[game.face], pos, WHITE);
+  DrawTextureV(faces[game->face], pos, WHITE);
 
   pos.x = CELL_SIZE + (CELL_SIZE >> 1) + (CELL_SIZE << 1);
-  drawNums(&game.field, pos, game.field.flags_left);
+  drawNums(pos, game->flags_left);
   
-  pos.x = (game.field.width * CELL_SIZE) - (CELL_SIZE >> 1);
-  drawNums(&game.field, pos, game.time);
+  pos.x = (game->width * CELL_SIZE) - (CELL_SIZE >> 1);
+  drawNums(pos, game->time);
 }
 
-static void drawNums(const Field *FIELD, Vector2 pos, unsigned int num) {
+static void drawNums(Vector2 pos, unsigned int num) {
   if (num > 999) 
-    num %= 999;
+    num = 0;
 
   
   for (int i = 0; i < 3; i++, pos.x -= CELL_SIZE) {
@@ -151,23 +151,23 @@ static void drawNums(const Field *FIELD, Vector2 pos, unsigned int num) {
   }
 }
 
-static void drawBorders(const Field *FIELD) {
+static void drawBorders(const Minesweeper *game) {
   Vector2 pos = {0};
 
 
-  drawHorBorder(&top_l, &top_b, &top_r, FIELD, &pos);
+  drawHorBorder(&top_l, &top_b, &top_r, game->width, &pos);
   drawVerBorder(&mid, 3, &pos);
 
-  drawHorBorder(&mid_l, &top_b, &mid_r, FIELD, &pos);
-  drawVerBorder(&mid, FIELD->height, &pos);
-  drawHorBorder(&bottom_l, &top_b, &bottom_r, FIELD, &pos);
+  drawHorBorder(&mid_l, &top_b, &mid_r, game->width, &pos);
+  drawVerBorder(&mid, game->height, &pos);
+  drawHorBorder(&bottom_l, &top_b, &bottom_r, game->width, &pos);
 }
 
 
-static void drawHorBorder(const Texture2D *left, const Texture2D *mid, const Texture2D *right, const Field *field, Vector2 *pos) {
+static void drawHorBorder(const Texture2D *left, const Texture2D *mid, const Texture2D *right, int width, Vector2 *pos) {
   DrawTextureV(*left, *pos, WHITE);
   pos->x += CELL_SIZE;
-  for (int i = 0; i < field->width; i++, pos->x += CELL_SIZE) 
+  for (int i = 0; i < width; i++, pos->x += CELL_SIZE) 
     DrawTextureV(*mid, *pos, WHITE);
   DrawTextureV(*right, *pos, WHITE);
 
@@ -186,9 +186,9 @@ static void drawVerBorder(const Texture2D *mid, int height, Vector2 *pos) {
   pos->x = 0;
 }
 
-static int facePressed(const Field *FIELD) {
+static int facePressed(const Minesweeper *game) {
   Vector2 pos = GetMousePosition();
-  if ((pos.x >= (FIELD->width >> 1) * CELL_SIZE && pos.x <= ((FIELD->width >> 1) * CELL_SIZE) + 50) 
+  if ((pos.x >= (game->width >> 1) * CELL_SIZE && pos.x <= ((game->width >> 1) * CELL_SIZE) + 50) 
       && (pos.y >= CELL_SIZE + (CELL_SIZE >> 1) && pos.y <= CELL_SIZE + (CELL_SIZE >> 1) + 50))
       return 1;
 
@@ -197,10 +197,10 @@ static int facePressed(const Field *FIELD) {
 
 
 
-static int getCell(const Field *FIELD, int *x, int *y) {
+static int getCell(const Minesweeper *game, int *x, int *y) {
   const Vector2 MOUSE_POS = GetMousePosition();
-  if (!(MOUSE_POS.x >= CELL_SIZE && MOUSE_POS.x < CELL_SIZE + (CELL_SIZE * FIELD->width)) ||
-      !(MOUSE_POS.y >= CELL_SIZE*HEADER_SIZE && MOUSE_POS.y < CELL_SIZE * HEADER_SIZE + (CELL_SIZE * FIELD->height)))
+  if (!(MOUSE_POS.x >= CELL_SIZE && MOUSE_POS.x < CELL_SIZE + (CELL_SIZE * game->width)) ||
+      !(MOUSE_POS.y >= CELL_SIZE*HEADER_SIZE && MOUSE_POS.y < CELL_SIZE * HEADER_SIZE + (CELL_SIZE * game->height)))
       return 0;
 
   *x = (MOUSE_POS.x - CELL_SIZE) / CELL_SIZE;
@@ -244,11 +244,11 @@ static void loadResources() {
 
 
 
-    faces[Default] = loadTexture("assets/textures/faces/smileface.png", 50, 50);
-    faces[Down] = loadTexture("assets/textures/faces/smilefacedown.png", 50, 50);
-    faces[Click] = loadTexture("assets/textures/faces/clickface.png", 50, 50);
-    faces[Lost] = loadTexture("assets/textures/faces/lostface.png", 50, 50);
-    faces[Win] = loadTexture("assets/textures/faces/winface.png", 50, 50);
+    faces[FT_Default] = loadTexture("assets/textures/faces/smileface.png", 50, 50);
+    faces[FT_Down] = loadTexture("assets/textures/faces/smilefacedown.png", 50, 50);
+    faces[FT_Click] = loadTexture("assets/textures/faces/clickface.png", 50, 50);
+    faces[FT_Lost] = loadTexture("assets/textures/faces/lostface.png", 50, 50);
+    faces[FT_Win] = loadTexture("assets/textures/faces/winface.png", 50, 50);
 
 
 

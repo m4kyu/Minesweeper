@@ -2,10 +2,10 @@
 #define _MINESWEEPER_H_
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
-#include "field.h"
-
 
 
 #define MAX_NEIBERS 8 
@@ -13,41 +13,71 @@
 
 #define FACE_CHANGE_TIME 0.3f
 
+
 typedef enum {
-  Default,
-  Down,
-  Click,
-  Lost,
-  Win
+  Empty = 0,    // From 1 to 8 field contain mines count   
+  Checked = 9,
+  Mine = 16,
+  Flag = 32,
+  Blast,
+  False,
+  SMine,
+} CellType;
+
+
+
+typedef enum {
+  FT_Default,
+  FT_Down,
+  FT_Click,
+  FT_Lost,
+  FT_Win
 } FaceType;
 
+typedef enum {
+  MS_Play,
+  MS_Lose,
+  MS_Win
+} GameState;
 
 
 typedef struct {
-  Field field;
+  char *field;
+  
+  int width;
+  int height;
+  int size;
+
+  int mines;
+  int flags_left;
 
 
   int face;
-  int mines;
-  int game_over;
+  int mines_totall; // Used for msRestart 
+  
+  GameState state;
   unsigned int time;
-  unsigned int last_change;
+  struct timeval start;
+  struct timeval last_change;
 } Minesweeper;
 
 
 
-Minesweeper newGame(int width, int height, int mines);
+Minesweeper msNewGame(int width, int height, int mines);
+void msUpdate(Minesweeper *game);
 
 
 int msProcessCell(Minesweeper *game, int x, int y);
 void msSetFlag(Minesweeper *game, int x, int y); 
 
+void msRestart(Minesweeper *game);
+void msClear(Minesweeper *game);
 
-static void countMines(const Field *FIELD, int x, int y);
-static void show(Field *field);
-void updateFace(Minesweeper *game);
-void restart(Minesweeper *game);
 
-static void setFlag(Minesweeper *game, int x, int y);
+static void generateMines(Minesweeper *game);
+static void countMines(const Minesweeper *game, int x, int y);
+static void show(Minesweeper *game);
+static void updateFace(Minesweeper *game);
+
 
 #endif

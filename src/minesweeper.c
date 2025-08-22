@@ -1,83 +1,165 @@
 #include "minesweeper.h"
 
 
-
-Minesweeper newGame(int width, int height, int mines) {
+Minesweeper msNewGame(int width, int height, int mines) {
   Minesweeper game = {0};
+  int size = width * height;
+  if (size <= mines) {
+    printf("ERROR: Amount of mines is bigger than the field\n");
+    exit(1);
+  }
+  
 
-
-  game.field = fdInit(width, height, mines);
-  if (game.field.field == NULL) {
+  
+  game.field = calloc(sizeof(char), size); 
+  if (game.field == NULL) {
     printf("ERROR: Cant allocate field\n");
     exit(1);
-  } 
+  }
+
+  game.width = width,
+  game.height = height,
+  game.size = size,
+  game.mines = mines,
+  game.flags_left = mines;
+  generateMines(&game);
 
 
-  game.mines = mines;
+  game.mines_totall = mines;
+  gettimeofday(&game.start, NULL);
   return game;
 }
 
-void updateFace(Minesweeper *game) {
-  if (game->face == Default) 
+void msUpdate(Minesweeper *game) {
+  if (game->state)
     return;
 
-  if (time(NULL) - game->last_change >= FACE_CHANGE_TIME) {
-    game->face = Default;
-    game->last_change = 0.0f;
+  updateFace(game);
+
+  if (!game->mines) {
+    game->state = MS_Win;
+    game->face = FT_Win;
+  }
+
+  struct timeval now;
+  gettimeofday(&now, NULL);
+  double elapsed = (now.tv_sec - game->start.tv_sec) + (now.tv_usec - game->start.tv_usec) / 1000000.0;
+
+  if (elapsed >= 1.0f) {
+    game->time++;
+    game->start = now;
   }
 }
 
 
-
 int msProcessCell(Minesweeper *game, int x, int y) {
-  int index = (y * game->field.width) + x;
+  int index = (y * game->width) + x;
     
-  game->face = Click;
-  game->last_change = time(NULL);
-  if (game->field.field[index] == Mine) {
-    game->game_over = 1;
+  game->face = FT_Click;
+  gettimeofday(&game->last_change, NULL);
+  if (game->field[index] == Mine) {
+    game->state = MS_Lose;
+    game->face = FT_Lost;
+    game->field[index] = Blast;
+    show(game);
     
-    game->field.field[index] = Blast;
-    show(&game->field);
-    game->face = Lost;
     return 1;
   }
 
-  if (game->field.field[index] == Empty)
-    countMines(&game->field, x, y);
+  if (game->field[index] == Empty)
+    countMines(game, x, y);
 
   return 0;
 }
 
 void msSetFlag(Minesweeper *game, int x, int y) {
-  game->face = Click;
-  game->last_change = time(NULL);
-  setFlag(game, x, y);
+  game->face = FT_Click;
+  gettimeofday(&game->last_change, NULL);
+
+  int cur = (y * game->width) + x;
+  if (game->field[cur] & Flag) {
+    game->field[cur] ^= Flag;
+    if (game->field[cur] == Mine)  
+      game->mines++;
+    game->flags_left++;
+  }
+  else if (!game->state && game->flags_left && game->field[cur] == Empty || game->field[cur] == Mine) {
+    if (game->field[cur] == Mine)
+      game->mines--;
+    game->field[cur] |= Flag;
+    game->flags_left--;
+  }
 } 
 
-static void countMines(const Field *FIELD, int x, int y) {
+void msRestart(Minesweeper *game) {
+  memset(game->field, 0, game->size);
+  game->mines = game->mines_totall;
+  game->flags_left = game->mines_totall;
+  generateMines(game);
+
+  game->time = 0;
+  game->state = MS_Play;
+  game->face = FT_Down;
+  gettimeofday(&game->start, NULL);
+  gettimeofday(&game->last_change, NULL);  
+}
+
+void msClear(Minesweeper *game) {
+  free(game->field);
+}
+
+
+static void updateFace(Minesweeper *game) {
+  if (game->face == FT_Default) 
+    return;
+
+  struct timeval now;
+  gettimeofday(&now, NULL);
+  double elapsed = (now.tv_sec - game->last_change.tv_sec) + (now.tv_usec - game->last_change.tv_usec) / 1000000.0;
+
+  if (elapsed >= FACE_CHANGE_TIME) 
+    game->face = FT_Default;
+}
+
+
+static void generateMines(Minesweeper *game) {
+  srand(time(NULL));
+  for (int i = 0; i < game->mines; i++) {
+    int index = rand() % game->size;
+
+    if (game->field[index] == Mine) {
+      i--;
+    }
+    else {
+      game->field[index] = Mine;
+    }
+  }
+}
+
+
+static void countMines(const Minesweeper *game, int x, int y) {
   int mines = 0, neibers_count = 0;
   int neibersx[MAX_NEIBERS];
   int neibersy[MAX_NEIBERS];
 
 
-  int cur = (y * FIELD->width) + x;
-  FIELD->field[cur] = Checked;
+  int cur = (y * game->width) + x;
+  game->field[cur] = Checked;
   for (int i = -1; i < 2; i++) {
     int new_y = y + i;
-    if (new_y < 0 || new_y >= FIELD->height)
+    if (new_y < 0 || new_y >= game->height)
       continue;
 
     for (int j = -1; j < 2; j++) {
       int new_x = x + j;
-      if (new_x < 0 || new_x >= FIELD->width)
+      if (new_x < 0 || new_x >= game->width)
         continue;
 
-      int index = (new_y * FIELD->width) + new_x;
-      if (FIELD->field[index] & Mine) {
+      int index = (new_y * game->width) + new_x;
+      if (game->field[index] & Mine) {
         mines++;
       }
-      else if (mines == 0 && FIELD->field[index] == Empty) {
+      else if (mines == 0 && game->field[index] == Empty) {
         neibersx[neibers_count] = new_x;
         neibersy[neibers_count++] = new_y;
       }
@@ -85,53 +167,25 @@ static void countMines(const Field *FIELD, int x, int y) {
   }
 
   if (mines > 0) {
-    FIELD->field[cur] = mines;
+    game->field[cur] = mines;
     return;
   }
 
   for (int i = 0; i < neibers_count; i++) 
-    countMines(FIELD, neibersx[i], neibersy[i]);
+    countMines(game, neibersx[i], neibersy[i]);
 }
 
 
-static void show(Field *field) {
-  for (int i = 0; i < field->size; i++) {
-    switch (field->field[i]) {
+static void show(Minesweeper *game) {
+  for (int i = 0; i < game->size; i++) {
+    switch (game->field[i]) {
       case Mine:
-        field->field[i] = SMine;
+        game->field[i] = SMine;
         break;
       case Flag:
-        field->field[i] = False;
+        game->field[i] = False;
         break;
     }
-  }
-}
-
-
-
-void restart(Minesweeper *game) {
-  memset(game->field.field, 0, game->field.size);
-  game->field.mines = game->mines;
-  game->field.flags_left = game->mines;
-  fdGenerateMines(&game->field);
-
-  game->game_over = 0;
-  game->time = 0;
-}
-
-static void setFlag(Minesweeper *game, int x, int y) {
-  int cur = (y * game->field.width) + x;
-  if (game->field.field[cur] & Flag) {
-    game->field.field[cur] ^= Flag;
-    if (game->field.field[cur] == Mine)  
-      game->field.mines++;
-    game->field.flags_left++;
-  }
-  else if (game->field.flags_left && game->field.field[cur] == Empty || game->field.field[cur] == Mine) {
-    if (game->field.field[cur] == Mine)
-      game->field.mines--;
-    game->field.field[cur] |= Flag;
-    game->field.flags_left--;
   }
 }
 
