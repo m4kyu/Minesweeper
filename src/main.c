@@ -1,39 +1,36 @@
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
-#include "minesweeper.h"
+#include <stdlib.h>
 
+#include "level.h"
+
+static int readPositiveInt(const char *value) {
+  char *end;
+  errno = 0;
+  long parsed = strtol(value, &end, 10);
+  if (errno || end == value || *end || parsed <= 0 || parsed > INT_MAX)
+    return 0;
+  return (int)parsed;
+}
 
 int main(int argc, char *argv[]) {
-  if (argc != 4 && argc != 1) {
-    printf("USAGE:\n\t%s <width> <height> <minescount>\n", argv[0]);
-    return 1; 
-  }
-  
+  if (argc == 1)
+    return startMinesweeper(NULL);
 
-  if (argc == 1) {
-    startMinesweeper(24, 24, 60);
-    return 0;
+  if (argc != 4) {
+    fprintf(stderr, "Usage: %s [width height mines]\n", argv[0]);
+    return 1;
   }
 
-
-  int width = atoi(argv[1]);
-  if (width == 0) {
-    printf("Invalid param %s\n", argv[1]);
-    return 2;
+  Level level = {
+    readPositiveInt(argv[1]),
+    readPositiveInt(argv[2]),
+    readPositiveInt(argv[3])
+  };
+  if (!levelIsValid(level)) {
+    fprintf(stderr, "Invalid level. Use positive integers and leave at least one safe cell.\n");
+    return 1;
   }
-
-  int height = atoi(argv[2]);
-  if (height == 0) {
-    printf("Invalid param %s\n", argv[2]);
-    return 3;
-  }
-
-  int mines = atoi(argv[3]);
-  if (mines == 0) {
-    printf("Invalid param %s\n", argv[3]);
-    return 4;
-  }
-
-  startMinesweeper(width, height, mines);
-
-  return 0;
+  return startMinesweeper(&level);
 }

@@ -20,7 +20,7 @@
 **Winning:** Successfully uncover all non-mined squares or flag all mines before triggering one.
 
 ## TODO
-- [ ] Add an UI
+- [x] Add a graphical level picker
 - [ ] Create a console version (ncurses)
 - [ ] Add the ability to import/export games
 - [ ] Refactor code
@@ -38,15 +38,17 @@ cd Minesweeper
 make
 ```
 
-## Usage 
-For quick start just type 
-```
-./Minesweeper 
-```
-this will create a game 24*24 with 60 mines.
+## Usage
 
+Run `make run` or `./bin/Minesweeper` from the repository root. Choose Beginner,
+Intermediate, Expert, or Custom, then select **Start game**. Custom starts
+with a 24 × 24 field and 60 mines.
 
-To start a custom game, you can run it like this  
-```
-./Minesweeper <width> <height> <mines count>
+Select **Change level** during play to choose another board. Cancel or press
+Escape to resume the current game. Click the smiley to restart the current level.
+
+To start a specific board directly, run:
+
+```sh
+./bin/Minesweeper <width> <height> <mines>
 ```

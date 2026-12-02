@@ -1,2 +1,2 @@
-bin/Minesweeper
+bin/*
 build/*.o

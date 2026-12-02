@@ -1,4 +1,5 @@
 #include "minesweeper.h"
+#include <limits.h>
 
 
 static Sound lose_sound, win_sound, tick_sound;
@@ -17,73 +18,300 @@ static int game_over = 0;
 static int mines_all;
 
 
-void startMinesweeper(int width, int height, int mines) {
-  InitWindow((CELL_SIZE * width) + (CELL_SIZE * 2), (CELL_SIZE * height) + (CELL_SIZE * 2) + (CELL_SIZE * 4), "Minesweeper");    
-  SetTargetFPS(30);
+enum { PICKER_WIDTH = 520, PICKER_HEIGHT = 338, TOOLBAR_HEIGHT = 40 };
+enum { BEGINNER, INTERMEDIATE, EXPERT, CUSTOM };
 
-  InitAudioDevice();
-  loadResources();
-  mines_all = mines;
-  newGame(width, height, mines);
-  
-  CloseAudioDevice();
-  CloseWindow();
+static const Level presets[] = {{9, 9, 10}, {16, 16, 40}, {30, 16, 99}};
+static const Level default_level = {24, 24, 60};
+static Camera2D board_camera = {.zoom = 1.0f};
+static double elapsed;
+
+typedef struct {
+  int selected;
+  int focus;
+  char values[3][12];
+  bool allocation_failed;
+} LevelPicker;
+
+bool levelIsValid(Level level) {
+  return level.width > 0 && level.width <= INT_MAX / CELL_SIZE - 2 &&
+         level.height > 0 && level.height <= INT_MAX / CELL_SIZE - 6 &&
+         level.width <= INT_MAX / level.height &&
+         level.mines > 0 && level.mines < level.width * level.height;
 }
 
+static void resizeWindow(int width, int height) {
+  int monitor = GetCurrentMonitor();
+  Vector2 origin = GetMonitorPosition(monitor);
+  SetWindowSize(width, height);
+  SetWindowPosition((int)origin.x + (GetMonitorWidth(monitor) - width) / 2,
+                    (int)origin.y + (GetMonitorHeight(monitor) - height) / 2);
+}
 
-static void newGame(int width, int height, int mines) {
-  Field field = fdInit(width, height, mines);
-  if (field.field == NULL) {
-    printf("ERROR: Cant allocate field\n");
-    exit(1);
-  } 
+// Nine columns leave room for two three-digit counters and the restart face.
+static int frameColumns(const Field *field) {
+  return field->width < 9 ? 9 : field->width;
+}
 
+static int gridLeft(const Field *field) {
+  return CELL_SIZE + (frameColumns(field) - field->width) * CELL_SIZE / 2;
+}
 
-  float start = GetTime();
-  float passed;
-  cur_time = 0;
-  while (!WindowShouldClose()) {
-    update(&field);
-    if (!game_over) { 
-      passed = GetTime();
-      if (passed - start >= 1) {
-        cur_time++;
-        start = passed;
+static void fitBoard(const Field *field) {
+  int monitor = GetCurrentMonitor();
+  int width = CELL_SIZE * (frameColumns(field) + 2);
+  int height = CELL_SIZE * (field->height + 6);
+  float zoom = (GetMonitorWidth(monitor) - 40) / (float)width;
+  float vertical_zoom = (GetMonitorHeight(monitor) - 80 - TOOLBAR_HEIGHT) / (float)height;
+  if (vertical_zoom < zoom)
+    zoom = vertical_zoom;
+  board_camera.zoom = zoom < 1.0f ? zoom : 1.0f;
+  int scaled_width = (int)(width * board_camera.zoom);
+  int scaled_height = (int)(height * board_camera.zoom);
+  int window_width = scaled_width < 150 ? 150 : scaled_width;
+  board_camera.offset.x = (window_width - scaled_width) / 2.0f;
+  resizeWindow(window_width, scaled_height + TOOLBAR_HEIGHT);
+}
+
+static LevelPicker makePicker(Level level) {
+  LevelPicker picker = {.selected = CUSTOM, .focus = -1};
+  for (int i = BEGINNER; i < CUSTOM; i++) {
+    if (level.width == presets[i].width && level.height == presets[i].height &&
+        level.mines == presets[i].mines)
+      picker.selected = i;
+  }
+  snprintf(picker.values[0], sizeof picker.values[0], "%d", level.width);
+  snprintf(picker.values[1], sizeof picker.values[1], "%d", level.height);
+  snprintf(picker.values[2], sizeof picker.values[2], "%d", level.mines);
+  return picker;
+}
+
+static const Color panel_gray = {192, 192, 192, 255};
+static const Color panel_shadow = {104, 104, 104, 255};
+static const Color counter_ink = {255, 87, 77, 255};
+
+static void bevel(Rectangle r, Color fill, int depth, bool inset) {
+  Color light = inset ? panel_shadow : WHITE;
+  Color dark = inset ? WHITE : panel_shadow;
+  DrawRectangleRec(r, fill);
+  DrawRectangle(r.x, r.y, r.width, depth, light);
+  DrawRectangle(r.x, r.y, depth, r.height, light);
+  DrawRectangle(r.x, r.y + r.height - depth, r.width, depth, dark);
+  DrawRectangle(r.x + r.width - depth, r.y, depth, r.height, dark);
+}
+
+static bool button(Rectangle bounds, const char *label, bool enabled, bool primary) {
+  bool hovered = CheckCollisionPointRec(GetMousePosition(), bounds);
+  bool pressed = enabled && hovered && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+  if (primary && enabled)
+    DrawRectangleLinesEx((Rectangle){bounds.x-1, bounds.y-1, bounds.width+2, bounds.height+2}, 1, BLACK);
+  bevel(bounds, enabled && hovered ? LIGHTGRAY : panel_gray, 2, pressed);
+  DrawText(label, (int)(bounds.x + (bounds.width - MeasureText(label, 16)) / 2) + pressed,
+           (int)(bounds.y + (bounds.height - 16) / 2) + pressed, 16, enabled ? BLACK : DARKGRAY);
+  return enabled && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+static int pickerNumber(const char *value) {
+  long long number = strtoll(value, NULL, 10);
+  return number > INT_MAX ? 0 : (int)number;
+}
+
+static bool drawPicker(LevelPicker *picker, bool has_board, Level *choice, bool *cancel) {
+  static const char *labels[] = {"Beginner", "Intermediate", "Expert", "Custom"};
+  static const char *fields[] = {"Width", "Height", "Mines"};
+
+  bevel((Rectangle){0, 0, PICKER_WIDTH, PICKER_HEIGHT}, panel_gray, 4, false);
+  bevel((Rectangle){14, 14, 492, 60}, panel_gray, 3, true);
+  DrawTexture(faces[Default], 23, 19, WHITE);
+  DrawText("Choose a level", 86, 31, 26, BLACK);
+  for (int i = BEGINNER; i <= CUSTOM; i++) {
+    Rectangle tile = {16 + i * 124, 90, 116, 70};
+    bool hovered = CheckCollisionPointRec(GetMousePosition(), tile);
+    if (hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      picker->selected = i;
+      picker->focus = i == CUSTOM ? 0 : -1;
+      picker->allocation_failed = false;
+    }
+    bool selected = picker->selected == i;
+    bevel(tile, hovered || selected ? LIGHTGRAY : panel_gray, 3, selected);
+    Texture2D icon = i == CUSTOM ? flag_cell : cells_neibers[i];
+    int center = (int)tile.x + 58 + selected;
+    DrawTexture(icon, center - 15, 98 + selected, WHITE);
+    DrawText(labels[i], center - MeasureText(labels[i], 16) / 2, 134 + selected, 16, BLACK);
+    if (selected)
+      DrawRectangleLinesEx((Rectangle){tile.x+5, tile.y+5, tile.width-10, tile.height-10},
+                           1, DARKGRAY);
+  }
+
+  const char *error = NULL;
+  if (picker->selected == CUSTOM) {
+    if (IsKeyPressed(KEY_TAB))
+      picker->focus = (picker->focus + 1) % 3;
+    for (int i = 0; i < 3; i++) {
+      Rectangle bounds = {20 + i * 164, 196, 152, 42};
+      if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+          CheckCollisionPointRec(GetMousePosition(), bounds))
+        picker->focus = i;
+    }
+    if (picker->focus >= 0) {
+      char *value = picker->values[picker->focus];
+      size_t length = strlen(value);
+      if (IsKeyPressed(KEY_BACKSPACE) && length > 0) {
+        value[--length] = '\0';
+        picker->allocation_failed = false;
+      }
+      for (int key = GetCharPressed(); key > 0; key = GetCharPressed()) {
+        if (key >= '0' && key <= '9' && length < sizeof picker->values[0] - 1) {
+          value[length++] = (char)key;
+          value[length] = '\0';
+          picker->allocation_failed = false;
+        }
       }
     }
-    
+    *choice = (Level){pickerNumber(picker->values[0]), pickerNumber(picker->values[1]),
+                      pickerNumber(picker->values[2])};
+    if (choice->width < 9 || choice->width > 30 || choice->height < 1 || choice->height > 30)
+      error = "Width must be 9-30 and height must be 1-30.";
+    else if (!levelIsValid(*choice))
+      error = "Enter at least one mine and leave at least one safe cell.";
+  } else {
+    *choice = presets[picker->selected];
+  }
 
-   
+  int counts[] = {choice->width, choice->height, choice->mines};
+  for (int i = 0; i < 3; i++) {
+    Rectangle bounds = {20 + i * 164, 196, 152, 42};
+    bool custom = picker->selected == CUSTOM;
+    bool focused = custom && picker->focus == i;
+    DrawText(fields[i], bounds.x, 174, 16, DARKGRAY);
+    bevel(bounds, (Color){31, 22, 22, 255}, 2, true);
+    const char *value = custom ? picker->values[i] : TextFormat("%d", counts[i]);
+    int size = MeasureText(value, 24) > bounds.width - 20 ? 18 : 24;
+    int right = bounds.x + bounds.width - 12;
+    DrawText(value, right - MeasureText(value, size), bounds.y + (42-size)/2, size, counter_ink);
+    if (focused && (int)(GetTime() * 2) % 2 == 0)
+      DrawRectangle(right + 2, bounds.y + 10, 2, 22, counter_ink);
+  }
+
+  DrawLine(16, 273, 504, 273, panel_shadow);
+  DrawLine(16, 274, 504, 274, WHITE);
+  if (error || picker->allocation_failed)
+    DrawText(error ? error : "Could not allocate the board. Try again.", 20, 248, 16, MAROON);
+  *cancel = IsKeyPressed(KEY_ESCAPE);
+  if (has_board && button((Rectangle){20, 286, 100, 36}, "Cancel", true, false))
+    *cancel = true;
+  bool start = button((Rectangle){364, 286, 136, 36}, "Start game", !error, true);
+  return !*cancel && !error && (start || IsKeyPressed(KEY_ENTER));
+}
+
+static bool replaceBoard(Field *field, Level level) {
+  Field replacement = fdInit(level.width, level.height, level.mines);
+  if (!replacement.field)
+    return false;
+
+  fdClear(field);
+  *field = replacement;
+  mines_all = level.mines;
+  cur_time = 0;
+  elapsed = 0;
+  game_over = 0;
+  cur_face = Default;
+  change_timer = 0;
+  fitBoard(field);
+  return true;
+}
+
+int startMinesweeper(const Level *initial) {
+  InitWindow(PICKER_WIDTH, PICKER_HEIGHT, "Minesweeper");
+  SetTargetFPS(30);
+  SetExitKey(KEY_NULL);
+  InitAudioDevice();
+  loadResources();
+
+  Field field = {0};
+  Level active = initial ? *initial : default_level;
+  LevelPicker picker = makePicker(active);
+  bool choosing = !initial;
+  int result = 0;
+  if (initial && !replaceBoard(&field, active)) {
+    fprintf(stderr, "Could not allocate the board.\n");
+    result = 1;
+  }
+
+  while (!result && !WindowShouldClose()) {
+    bool cancel = false;
+    bool start = false;
+    bool change = false;
+    Level choice;
+    if (!choosing && IsKeyPressed(KEY_ESCAPE))
+      break;
 
     BeginDrawing();
-    ClearBackground(GRAY);
-    drawBorders(&field);
-    drawField(&field);
-    drawHeader(&field);
+    ClearBackground(choosing ? RAYWHITE : GRAY);
+    if (choosing) {
+      start = drawPicker(&picker, field.field != NULL, &choice, &cancel);
+    } else {
+      update(&field);
+      if (!game_over) {
+        elapsed += GetFrameTime();
+        cur_time = (unsigned int)elapsed;
+      }
+      BeginMode2D(board_camera);
+      drawBorders(&field);
+      drawField(&field);
+      drawHeader(&field);
+      EndMode2D();
+      change = button((Rectangle){(GetScreenWidth() - 136) / 2, GetScreenHeight() - 35,
+                                  136, 30}, "Change level", true, false);
+    }
     EndDrawing();
+
+    if (change) {
+      picker = makePicker(active);
+      choosing = true;
+      resizeWindow(PICKER_WIDTH, PICKER_HEIGHT);
+    } else if (cancel) {
+      if (!field.field)
+        break;
+      choosing = false;
+      fitBoard(&field);
+    } else if (start) {
+      if (replaceBoard(&field, choice)) {
+        active = choice;
+        choosing = false;
+      } else {
+        picker.allocation_failed = true;
+      }
+    }
   }
 
   fdClear(&field);
+  unloadResources();
+  CloseAudioDevice();
+  CloseWindow();
+  return result;
 }
 
-static void drawHeader(const Field *FIELD) {
-  Vector2 pos = {
-    .x = (FIELD->width >> 1) * CELL_SIZE,
-    .y = CELL_SIZE + (CELL_SIZE >> 1)
-  };
-
-  DrawTextureV(faces[cur_face], pos, WHITE);
-
-  pos.x = CELL_SIZE + (CELL_SIZE >> 1) + (CELL_SIZE << 1);
-  drawNums(FIELD, pos, FIELD->flags_left);
-  
-  pos.x = (FIELD->width * CELL_SIZE) - (CELL_SIZE >> 1);
-  drawNums(FIELD, pos, cur_time);
+static Rectangle restartBounds(const Field *field) {
+  int width = (frameColumns(field) + 2) * CELL_SIZE;
+  Texture2D face = faces[cur_face];
+  return (Rectangle){(width - face.width) / 2, CELL_SIZE + (3 * CELL_SIZE - face.height) / 2,
+                     face.width, face.height};
 }
 
-static void drawNums(const Field *FIELD, Vector2 pos, unsigned int num) {
-  if (num > 999) 
-    num %= 999;
+static void drawHeader(const Field *field) {
+  int right = (frameColumns(field) + 1) * CELL_SIZE;
+  int inset = CELL_SIZE / 3;
+  float y = CELL_SIZE * 1.5f;
+  Rectangle face = restartBounds(field);
+  DrawTextureV(faces[cur_face], (Vector2){face.x, face.y}, WHITE);
+  drawNums((Vector2){CELL_SIZE + inset + 2 * CELL_SIZE, y}, field->flags_left);
+  drawNums((Vector2){right - inset - CELL_SIZE, y}, cur_time);
+}
+
+static void drawNums(Vector2 pos, unsigned int num) {
+  if (num > 999)
+    num %= 1000;
 
   
   for (int i = 0; i < 3; i++, pos.x -= CELL_SIZE) {
@@ -108,7 +336,7 @@ static void drawBorders(const Field *FIELD) {
 static void drawHorBorder(const Texture2D *left, const Texture2D *mid, const Texture2D *right, const Field *field, Vector2 *pos) {
   DrawTextureV(*left, *pos, WHITE);
   pos->x += CELL_SIZE;
-  for (int i = 0; i < field->width; i++, pos->x += CELL_SIZE) 
+  for (int i = 0; i < frameColumns(field); i++, pos->x += CELL_SIZE)
     DrawTextureV(*mid, *pos, WHITE);
   DrawTextureV(*right, *pos, WHITE);
 
@@ -129,10 +357,11 @@ static void drawVerBorder(const Texture2D *mid, int height, Vector2 *pos) {
 
 static void drawField(const Field *FIELD) {
   Texture *texture;
-  Vector2 pos = {CELL_SIZE, CELL_SIZE * HEADER_SIZE};
+  int left = gridLeft(FIELD);
+  Vector2 pos = {left, CELL_SIZE * HEADER_SIZE};
 
   int index = 0;
-  for (int i = 0; i < FIELD->height; i++, pos.x = CELL_SIZE, pos.y += CELL_SIZE) {
+  for (int i = 0; i < FIELD->height; i++, pos.x = left, pos.y += CELL_SIZE) {
     for (int j = 0; j < FIELD->width; j++, index++, pos.x += CELL_SIZE) {
       switch (FIELD->field[index]) {
         case Empty:
@@ -291,15 +520,13 @@ static void restart(Field *field) {
 
   game_over = 0;
   cur_time = 0;
+  elapsed = 0;
+  change_timer = 0;
 }
 
 static int facePressed(const Field *FIELD) {
-  Vector2 pos = GetMousePosition();
-  if ((pos.x >= (FIELD->width >> 1) * CELL_SIZE && pos.x <= ((FIELD->width >> 1) * CELL_SIZE) + 50) 
-      && (pos.y >= CELL_SIZE + (CELL_SIZE >> 1) && pos.y <= CELL_SIZE + (CELL_SIZE >> 1) + 50))
-      return 1;
-
-  return 0;
+  Vector2 pos = GetScreenToWorld2D(GetMousePosition(), board_camera);
+  return CheckCollisionPointRec(pos, restartBounds(FIELD));
 }
 
 static void setFlag(Field *field, int x, int y) {
@@ -320,12 +547,13 @@ static void setFlag(Field *field, int x, int y) {
 
 
 static int getCell(const Field *FIELD, int *x, int *y) {
-  const Vector2 MOUSE_POS = GetMousePosition();
-  if (!(MOUSE_POS.x >= CELL_SIZE && MOUSE_POS.x < CELL_SIZE + (CELL_SIZE * FIELD->width)) ||
+  const Vector2 MOUSE_POS = GetScreenToWorld2D(GetMousePosition(), board_camera);
+  int left = gridLeft(FIELD);
+  if (!(MOUSE_POS.x >= left && MOUSE_POS.x < left + (CELL_SIZE * FIELD->width)) ||
       !(MOUSE_POS.y >= CELL_SIZE*HEADER_SIZE && MOUSE_POS.y < CELL_SIZE * HEADER_SIZE + (CELL_SIZE * FIELD->height)))
       return 0;
 
-  *x = (MOUSE_POS.x - CELL_SIZE) / CELL_SIZE;
+  *x = (MOUSE_POS.x - left) / CELL_SIZE;
   *y = (MOUSE_POS.y - CELL_SIZE * HEADER_SIZE) / CELL_SIZE;
   return 1;
 }
@@ -409,12 +637,25 @@ static void unloadResources() {
 
 
     UnloadTexture(cell_up);
+    UnloadTexture(cell_down);
     UnloadTexture(flag_cell);
     UnloadTexture(mine_cell);
     UnloadTexture(blast_cell);
     UnloadTexture(false_mine);
 
-    for (int i = 0; i <= MAX_NEIBERS; i++) 
+    UnloadTexture(bottom_l);
+    UnloadTexture(bottom_r);
+    UnloadTexture(mid);
+    UnloadTexture(mid_l);
+    UnloadTexture(mid_r);
+    UnloadTexture(top_l);
+    UnloadTexture(top_r);
+    UnloadTexture(top_b);
+
+    for (int i = 0; i < 10; i++)
+        UnloadTexture(nums[i]);
+
+    for (int i = 0; i < MAX_NEIBERS; i++)
         UnloadTexture(cells_neibers[i]);
 
     for (int i = 0; i < FACES_COUNT; i++)

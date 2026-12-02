@@ -1,8 +1,8 @@
-minesweeper: src/main.c  minesweeper.o field.o
+minesweeper: src/main.c src/level.h minesweeper.o field.o
 	gcc src/main.c build/minesweeper.o build/field.o  -o bin/Minesweeper -lraylib -lGL -lm -lpthread -ldl -lrt -lX11
 
 
-minesweeper.o: src/minesweeper.c
+minesweeper.o: src/minesweeper.c src/minesweeper.h src/level.h src/field.h
 	gcc -c src/minesweeper.c -o build/minesweeper.o 
 
 field.o: src/field.c
